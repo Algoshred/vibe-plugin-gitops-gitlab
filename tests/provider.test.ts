@@ -76,4 +76,47 @@ describe("GitLabProvider", () => {
     expect(page.items[0]?.provider).toBe("gitlab");
     expect(page.items[0]?.visibility).toBe("private");
   });
+
+  test("BOFF-17641: rejects cross-origin, non-HTTPS, and malformed pagination cursors before attaching credentials", async () => {
+    const fetchedUrls: string[] = [];
+    restore = setupMockFetch((url) => {
+      fetchedUrls.push(url);
+      return {
+        body: [],
+        headers: { "x-next-page": "2" },
+      };
+    });
+    const p = new GitLabProvider(stubHost);
+    await p.saveCredentials({ kind: "pat", token: "glpat-synth-secret" });
+
+    // Legitimate opaque cursor round-trip works and hides raw URL.
+    const page1 = await p.listRepos({ org: "g", limit: 5 });
+    expect(page1.nextCursor).toBeDefined();
+    expect(page1.nextCursor?.startsWith("v1.")).toBe(true);
+    expect(page1.nextCursor).not.toContain("https://");
+
+    fetchedUrls.length = 0;
+    await p.listRepos({ cursor: page1.nextCursor });
+    expect(fetchedUrls).toEqual([
+      "https://gitlab.com/api/v4/groups/g/projects?per_page=5&order_by=last_activity_at&page=2",
+    ]);
+
+    // Malicious cursors MUST be rejected BEFORE fetch() is invoked.
+    fetchedUrls.length = 0;
+    const tamperedOpaque =
+      "v1." +
+      Buffer.from("https://evil.example/steal", "utf-8").toString("base64url");
+    for (const badCursor of [
+      "https://evil.example/steal",
+      "http://gitlab.com/api/v4/groups/g/projects?page=2",
+      "//evil.example/steal",
+      "https://gitlab.com@evil.example/api/v4/projects",
+      "https://gitlab.com/other-path",
+      "file:///etc/passwd",
+      tamperedOpaque,
+    ]) {
+      await expect(p.listRepos({ cursor: badCursor })).rejects.toThrow();
+    }
+    expect(fetchedUrls).toHaveLength(0);
+  });
 });
