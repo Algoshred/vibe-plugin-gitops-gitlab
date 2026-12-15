@@ -9,6 +9,12 @@ import type { HostServices } from "@vibecontrols/plugin-sdk/contract";
 import { BoundLogger } from "@vibecontrols/plugin-sdk";
 
 import {
+  encodeOpaqueCursor,
+  resolvePaginationCursor,
+  resolveSafeProviderUrl,
+} from "./pagination.js";
+
+import {
   GitOpsError,
   type AuthInput,
   type AuthValidation,
@@ -156,7 +162,7 @@ export class GitLabProvider implements GitOpsProvider {
     path: string,
     init?: { method?: string; body?: unknown },
   ): Promise<{ data: T; headers: Headers }> {
-    const url = path.startsWith("http") ? path : `${this.apiBase}${path}`;
+    const url = resolveSafeProviderUrl(this.apiBase, path);
     const res = await fetch(url, {
       method: init?.method ?? "GET",
       headers: this.headers(),
@@ -343,20 +349,20 @@ export class GitLabProvider implements GitOpsProvider {
     cursor?: string;
   }): Promise<RepoPage> {
     const limit = Math.max(1, Math.min(opts.limit ?? 30, 100));
-    const path =
-      opts.cursor ??
-      (opts.org
+    const path = opts.cursor
+      ? resolvePaginationCursor(this.apiBase, opts.cursor)
+      : opts.org
         ? `/groups/${encodeURIComponent(opts.org)}/projects?per_page=${limit}&order_by=last_activity_at`
-        : `/projects?membership=true&per_page=${limit}&order_by=last_activity_at`);
+        : `/projects?membership=true&per_page=${limit}&order_by=last_activity_at`;
     const { data, headers } = await this.rest<GlProject[]>(path);
     const items = data.map((p) => this.mapRepo(p));
     const nextPage = headers.get("x-next-page");
-    const baseUrl = path.startsWith("http") ? path : `${this.apiBase}${path}`;
     let nextCursor: string | undefined;
     if (nextPage) {
-      const u = new URL(baseUrl);
+      const resolvedUrl = resolveSafeProviderUrl(this.apiBase, path);
+      const u = new URL(resolvedUrl);
       u.searchParams.set("page", nextPage);
-      nextCursor = u.toString();
+      nextCursor = encodeOpaqueCursor(this.apiBase, u.toString());
     }
     return { items, nextCursor };
   }
